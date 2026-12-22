@@ -134,8 +134,15 @@ class TestWorkflows(unittest.TestCase):
     def tearDown(self):
         self.td.cleanup()
 
-    def _run_py(self, *args):
-        return subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env, capture_output=True, text=True, check=False)
+    def _run_py(self, *args, stdin=None):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            env=self.env,
+            stdin=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
     def test_init_and_bashrc_migration(self):
         r = self._run_py("init", "--role", "laptop", "--host-ip", "192.168.1.102")
@@ -216,6 +223,14 @@ class TestWorkflows(unittest.TestCase):
         cfg = json.loads((self.home / ".config" / "dds-switch" / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["role"], "robot")
         self.assertTrue(cfg["manage_service"])
+
+    def test_first_init_requires_role_noninteractive(self):
+        r = self._run_py("init", stdin=subprocess.DEVNULL)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--role", r.stderr)
+        # Once initialized, subsequent `dds init` keeps existing role.
+        self.assertEqual(self._run_py("init", "--role", "laptop").returncode, 0)
+        self.assertEqual(self._run_py("init", stdin=subprocess.DEVNULL).returncode, 0)
 
 
 if __name__ == "__main__":

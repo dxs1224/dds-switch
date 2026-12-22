@@ -367,15 +367,26 @@ def detect_ros_distro(environ: Optional[Dict[str, str]] = None) -> Optional[str]
     return None
 
 
-def default_role(paths: Paths) -> str:
-    """Automatically detect host (robot) vs client (laptop) without requiring manual flags."""
-    if (
-        (paths.zenoh_dir / "router.json5").exists()
-        or Path("/etc/systemd/system", DEFAULT_SERVICE).exists()
-        or shutil.which("zenohd") is not None
-    ):
-        return "robot"
-    return "laptop"
+ZENOH_RELEASES_URL = "https://github.com/eclipse-zenoh/zenoh/releases"
+ZENOH_ECLIPSE_MIRROR_172 = "https://download.eclipse.org/zenoh/zenoh/1.7.2/"
+
+
+def prompt_role() -> str:
+    """Interactively ask the user to choose host (robot) or client (laptop)."""
+    if not sys.stdin.isatty():
+        raise ValueError("首次初始化必须手动指定节点类型：请传入 --role robot（小车主机）或 --role laptop（笔记本从机）")
+    lines = [
+        f"{c_mauve('[1]', True)}  主机 (robot / Router)   {c_dim('小车端：运行 zenohd，本机节点连 127.0.0.1')}",
+        f"{c_blue('[2]', True)}  从机 (laptop / Client)  {c_dim('笔记本端：连接指定小车 IP')}",
+    ]
+    print(render_box(c_teal("请选择本机节点类型", True), lines, min_width=54))
+    while True:
+        ans = _prompt("请选择 [1-2]")
+        if ans in ("1", "robot"):
+            return "robot"
+        if ans in ("2", "laptop"):
+            return "laptop"
+        print(c_red("  无效选项，请输入 1 或 2。"))
 
 
 def role_label(role: str) -> str:
@@ -384,8 +395,8 @@ def role_label(role: str) -> str:
     return "从机 (laptop / Client)"
 
 
-def default_config(paths: Paths, role: Optional[str] = None) -> Dict[str, Any]:
-    r = role or default_role(paths)
+def default_config(paths: Paths, role: str = "laptop") -> Dict[str, Any]:
+    r = role
     cyclone_xml = paths.home / ".config" / "cyclonedds" / "cyclonedds.xml"
     cyclone_uri = f"file://{cyclone_xml}" if cyclone_xml.exists() else None
     client_name = "rmw_robot.json5" if r == "robot" else "rmw_laptop.json5"
@@ -408,10 +419,10 @@ def default_config(paths: Paths, role: Optional[str] = None) -> Dict[str, Any]:
 
 def load_config(paths: Paths) -> Dict[str, Any]:
     if not paths.config_file.exists():
-        return default_config(paths)
+        return default_config(paths, role="laptop")
     with paths.config_file.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
-    base = default_config(paths, role=data.get("role"))
+    base = default_config(paths, role=data.get("role") or "laptop")
     base.update(data)
     if not isinstance(base.get("hosts"), dict) or not base["hosts"]:
         base["hosts"] = {"default": DEFAULT_ENDPOINT}
@@ -733,7 +744,7 @@ def apply_switch(
 ) -> int:
     cfg = load_config(paths)
     mode = normalize_mode(mode)
-    role = cfg.get("role", default_role(paths))
+    role = cfg.get("role", "laptop")
     ros_distro = detect_ros_distro()
 
     if check_install:
@@ -757,7 +768,12 @@ def apply_switch(
     if mode == "zenoh":
         if role == "robot":
             if shutil.which("zenohd") is None:
-                print(c_yellow("! 未在 PATH 中找到 zenohd，请从官方 Release 下载独立二进制并放入 /usr/local/bin/zenohd"))
+                print(
+                    c_yellow(
+                        f"! 未在 PATH 中找到 zenohd，请从 {ZENOH_ECLIPSE_MIRROR_172} "
+                        f"或 {ZENOH_RELEASES_URL} 下载独立二进制并放入 /usr/local/bin/zenohd"
+                    )
+                )
             listen_ep = normalize_endpoint(cfg.get("zenoh_listen", DEFAULT_LISTEN))
             _, listen_port = parse_endpoint_host_port(listen_ep)
             endpoint = f"tcp/127.0.0.1:{listen_port}"
@@ -860,7 +876,7 @@ def cmd_status(paths: Paths) -> int:
     cfg = load_config(paths)
     saved = parse_env_file(paths.env_file)
     ros_distro = detect_ros_distro() or "未检测到"
-    role = cfg.get("role", default_role(paths))
+    role = cfg.get("role", "laptop")
 
     saved_rmw = saved.get("RMW_IMPLEMENTATION") or "未配置"
     saved_mode = RMW_TO_MODE.get(saved_rmw, "unknown")
@@ -923,7 +939,7 @@ def run_check(
     unset_override: Optional[List[str]] = None,
 ) -> int:
     cfg = load_config(paths)
-    role = cfg.get("role", default_role(paths))
+    role = cfg.get("role", "laptop")
     env = dict(os.environ)
     if unset_override:
         for k in unset_override:
@@ -1007,7 +1023,7 @@ def run_check(
             if zenohd_bin:
                 lines.append(f"{c_green('✓')} zenohd 已安装：{c_sub(zenohd_bin)}")
             else:
-                lines.append(f"{c_red('✗')} 未找到 zenohd（请安装到 /usr/local/bin/zenohd）")
+                lines.append(f"{c_red('✗')} 未找到 zenohd（下载地址：{ZENOH_ECLIPSE_MIRROR_172}）")
                 issues += 1
             svc = cfg.get("service_name", DEFAULT_SERVICE)
             if service_exists(svc):
@@ -1166,7 +1182,12 @@ def install_systemd_service(paths: Paths, cfg: Dict[str, Any]) -> Tuple[bool, st
 
 def cmd_init(paths: Paths, args: argparse.Namespace) -> int:
     existing = paths.config_file.exists()
-    cfg = load_config(paths) if existing else default_config(paths, role=args.role)
+    if existing:
+        cfg = load_config(paths)
+        role = args.role or cfg.get("role") or prompt_role()
+    else:
+        role = args.role or prompt_role()
+        cfg = default_config(paths, role=role)
     if args.role:
         cfg["role"] = args.role
         cfg["manage_service"] = (args.role == "robot")
@@ -1465,7 +1486,7 @@ def cmd_interactive(paths: Paths, emit_path: Optional[str] = None) -> int:
         saved_mode = RMW_TO_MODE.get(saved_rmw, "unknown")
         curr_rmw = os.environ.get("RMW_IMPLEMENTATION") or "未设置"
         curr_mode = RMW_TO_MODE.get(curr_rmw, "unknown")
-        role = cfg.get("role", default_role(paths))
+        role = cfg.get("role", "laptop")
         ros_distro = detect_ros_distro() or "未知"
         active_host = cfg.get("active_host", "default")
         active_ep = cfg["hosts"][active_host]
@@ -1584,7 +1605,7 @@ def cmd_interactive(paths: Paths, emit_path: Optional[str] = None) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dds",
-        description="ROS 2 DDS / Zenoh 配置切换工具（自动识别主机/从机）",
+        description="ROS 2 DDS / Zenoh 配置切换工具（小车主机 / 笔记本从机）",
     )
     parser.add_argument("--emit-shell", help=argparse.SUPPRESS)
     parser.add_argument("--shell-script", help=argparse.SUPPRESS)
@@ -1626,7 +1647,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_h_use.add_argument("name", help="预设名")
 
     p_init = sub.add_parser("init", help="初始化配置 / 修复 .bashrc")
-    p_init.add_argument("--role", choices=["laptop", "robot"], help="可选：手动覆盖节点类型（默认自动识别）")
+    p_init.add_argument("--role", choices=["laptop", "robot"], help="节点类型：robot（小车主机）或 laptop（笔记本从机）；首次初始化必填")
     p_init.add_argument("--host-ip", help="初始化默认小车 IP[:PORT]（从机端）")
     p_init.add_argument("--listen-port", type=int, help="Router 监听端口（主机端，默认 7447）")
     p_init.add_argument("--overwrite-zenoh", action="store_true", help="覆盖已有的 ~/.config/zenoh/*.json5")

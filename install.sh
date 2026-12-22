@@ -15,7 +15,7 @@ UNINSTALL=0
 usage() {
     cat <<'EOF'
 用法：./install.sh [选项]
-  --role laptop|robot   可选：手动指定节点类型（默认自动识别）
+  --role laptop|robot   手动指定节点类型（首次安装必填：robot=小车主机，laptop=笔记本从机）
   --host-ip IP[:PORT]   设置默认小车 Zenoh 地址（从机端）
   --listen-port PORT    设置 Router 监听端口（主机端，默认 7447）
   --install-service     主机端安装并启用 zenoh-router.service
@@ -64,6 +64,16 @@ PY
     rm -f "$BIN_DIR/dds-switch"
     echo "已卸载 dds-switch（配置文件保留在 ~/.config/dds-switch 和 ~/.config/zenoh）。"
     exit 0
+fi
+
+if [ -n "$ROLE" ] && [ "$ROLE" != "laptop" ] && [ "$ROLE" != "robot" ]; then
+    echo "错误：--role 仅支持 laptop 或 robot（当前：$ROLE）。" >&2
+    exit 2
+fi
+
+if [ "$DO_INIT" -eq 1 ] && [ -z "$ROLE" ] && [ ! -f "${DDS_SWITCH_CONFIG_DIR:-$HOME/.config/dds-switch}/config.json" ] && [ ! -t 0 ]; then
+    echo "错误：首次初始化必须手动指定节点类型，请传入 --role robot 或 --role laptop。" >&2
+    exit 2
 fi
 
 command -v python3 >/dev/null 2>&1 || { echo "错误：需要 python3。" >&2; exit 1; }

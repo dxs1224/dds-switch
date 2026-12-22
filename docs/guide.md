@@ -11,7 +11,7 @@
 
 `dds-switch`（终端简称 `dds`）是一个**零外部依赖**（仅 Bash + Python 3 标准库）的命令行与交互菜单工具：
 
-- **自动识别主机/从机**：无需强制区分 `role`。若本机存在 `zenohd`、`zenoh-router.service` 或 `~/.config/zenoh/router.json5`，自动按主机模式处理（本地节点连 `127.0.0.1` + 管理 Router 服务）；否则按从机模式处理（连预设的小车 IP）。
+- **明确的主/从模式**：安装或首次初始化时手动指定 `--role robot`（小车主机：本地节点连 `127.0.0.1` + 管理 Router 服务）或 `--role laptop`（笔记本从机：连预设的小车 IP）。
 - **三种 RMW 一键切换**：`zenoh`、`fastdds`、`cyclonedds`。
 - **全局 + 临时双模式**：`dds use` 改全局并立即作用于当前终端；`dds temp` 仅改当前终端。
 - **不污染 `~/.bashrc`**：`.bashrc` 中只挂载一段受管 `source` 块，避免反复追加、注释变量。
@@ -54,9 +54,20 @@ sudo apt install -y ros-humble-rmw-cyclonedds-cpp
 
 ### 2.2 主机端安装 Zenoh Router（`zenohd`）
 
-仅**小车端（主机）**使用 `zenoh` 模式时需要安装 `zenohd`（推荐从官方 Release 下载对应架构的 `standalone.zip`，如 `v1.7.2+`）：
+仅**小车端（主机）**使用 `zenoh` 模式时需要安装 `zenohd`，推荐从官方下载对应架构的 `standalone.zip`（如 `v1.7.2+`）：
+
+- Eclipse 官方下载目录（1.7.2）：https://download.eclipse.org/zenoh/zenoh/1.7.2/
+- GitHub Releases（查看最新版）：https://github.com/eclipse-zenoh/zenoh/releases
+
+可通过 `uname -m` 查看主机架构后直接用 `wget` 下载安装：
 
 ```bash
+# x86_64 架构（1.7.2）
+wget https://download.eclipse.org/zenoh/zenoh/1.7.2/zenoh-1.7.2-x86_64-unknown-linux-gnu-standalone.zip
+
+# ARM64 / aarch64 架构（1.7.2）
+# wget https://download.eclipse.org/zenoh/zenoh/1.7.2/zenoh-1.7.2-aarch64-unknown-linux-gnu-standalone.zip
+
 unzip zenoh-*.zip
 chmod +x zenohd
 sudo mv zenohd /usr/local/bin/
@@ -65,13 +76,27 @@ zenohd --version
 
 ### 2.3 安装 `dds-switch`
 
+**方式一：`git clone`（推荐）**
+
 ```bash
+git clone https://github.com/dxs1224/dds-switch.git ~/dds-switch
 cd ~/dds-switch
-./install.sh                # 自动识别主机/从机，并初始化配置与 .bashrc
-source ~/.bashrc            # 或直接新开终端
+./install.sh --role laptop   # 小车主机端改为：./install.sh --role robot
+source ~/.bashrc             # 或直接新开终端
 ```
 
-> 若新小车尚未配置 `zenoh-router.service`，可加上 `--install-service`：`./install.sh --install-service`。  
+**方式二：`wget` 下载压缩包**
+
+```bash
+wget -O dds-switch.tar.gz https://github.com/dxs1224/dds-switch/archive/refs/heads/main.tar.gz
+tar -xzf dds-switch.tar.gz && mv dds-switch-main ~/dds-switch && rm dds-switch.tar.gz
+cd ~/dds-switch
+./install.sh --role laptop   # 小车主机端改为：./install.sh --role robot
+source ~/.bashrc             # 或直接新开终端
+```
+
+> 首次安装若未传 `--role` 且在交互终端中运行，会提示选择 `[1] 主机 (robot)` 或 `[2] 从机 (laptop)`；非交互环境必须显式传入 `--role`。  
+> 若新小车尚未配置 `zenoh-router.service`，可加上 `--install-service`：`./install.sh --role robot --install-service`。  
 > 如需指定默认小车 IP（从机端），可加 `--host-ip 192.168.1.102:7447`。
 
 ---
@@ -209,15 +234,16 @@ dds use cyclonedds --cyclonedds-uri none                          # 清除 XML�
 `dds init` 是**幂等**的（可重复执行，不会把 `.bashrc` 改乱），主要做三件事：
 
 1. 补齐缺失的 `~/.config/zenoh/*.json5`、`config.json`、`current.env`（默认保留已有自定义配置，加 `--overwrite-zenoh` 才会强制覆盖）。
-2. 自动备份 `~/.bashrc` 后，注释掉顶层硬编码的旧 `RMW_IMPLEMENTATION` / `ZENOH_SESSION_CONFIG_URI` / `ROS_DOMAIN_ID` 等导出（不动 `sb()` 等函数内部代码），确保只有唯一一段 `# >>> dds-switch >>>` 加载块。
+2. 自动备份 `~/.bashrc` 后，注释掉顶层硬编码的旧 `RMW_IMPLEMENTATION` / `ZENOH_SESSION_CONFIG_URI` / `ROS_DOMAIN_ID` 等导出（不动内部代码），确保只有唯一一段 `# >>> dds-switch >>>` 加载块。
 3. 主机端加上 `--install-service` 可自动生成并启用 `/etc/systemd/system/zenoh-router.service`。
 
 常用参数：
 
 ```bash
-dds init                                # 自动检测并修复缺失配置与 .bashrc
-dds init --role laptop                  # 手动覆盖节点类型（一般不需要）
-dds init --host-ip 192.168.10.50:7447   # 设置默认小车 IP
+dds init --role robot                    # 首次初始化（小车主机端，必填 --role）
+dds init --role laptop                   # 首次初始化（笔记本从机端，必填 --role）
+dds init                                 # 已有 config.json 时保留原 role 并修复配置/.bashrc
+dds init --host-ip 192.168.10.50:7447    # 设置默认小车 IP
 dds init --listen-port 7448             # 修改主机 Router 监听端口
 dds init --overwrite-zenoh              # 强制按默认模板重写 ~/.config/zenoh/*.json5
 dds init --no-bashrc                    # 只初始化配置文件，不改 ~/.bashrc
